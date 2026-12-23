@@ -167,6 +167,16 @@ class ExporterTests(unittest.TestCase):
         since, _ = exporter.resolve_date_range("2024-01-15", None, 30, "2024-01-31")
         self.assertEqual(since, datetime(2024, 1, 15, tzinfo=timezone.utc))
 
+    def test_benchmark_recommendation_rule(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import benchmark_batch_size as benchmark
+        results = [{"batch_size": 100, "per_second": 100.0},
+                   {"batch_size": 500, "per_second": 195.0},
+                   {"batch_size": 1000, "per_second": 200.0},
+                   {"batch_size": 5000, "per_second": 201.0}]
+        # 500 is the smallest size within 95% of the best (201 msg/s).
+        self.assertEqual(benchmark.recommend(results)["batch_size"], 500)
+
     def test_missing_source_is_an_error_not_a_crash(self):
         self.assertEqual(exporter.main(
             ["--source", str(self.root / "nope.db"),

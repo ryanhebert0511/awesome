@@ -222,7 +222,7 @@ def _load_attachments(conn: sqlite3.Connection,
 def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
                          attachments: dict[int, list[dict]],
                          since: datetime | None, until: datetime | None,
-                         limit: int | None, batch_size: int = 1000):
+                         limit: int | None, batch_size: int = 5000):
     """Yield lists of messages, keyset-paginated by ROWID (loop per batch).
 
     Each batch is a separate ``WHERE m.ROWID > ? ... LIMIT ?`` query, so the
@@ -284,7 +284,7 @@ def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
 
 def read_messages(conn: sqlite3.Connection, backup_dir: Path | None,
                   since: datetime | None, until: datetime | None,
-                  limit: int | None, batch_size: int = 1000
+                  limit: int | None, batch_size: int = 5000
                   ) -> tuple[list[dict], list[dict]]:
     """Collect all matching messages (in batches) -- see iter_message_batches."""
     chats = _load_chats(conn)
@@ -394,7 +394,7 @@ def store_batch(conn: sqlite3.Connection, messages: list[dict], output_dir: Path
 
 
 def write_exports(conn: sqlite3.Connection, output_dir: Path,
-                  batch_size: int = 1000) -> None:
+                  batch_size: int = 5000) -> None:
     """Regenerate messages.jsonl and messages.csv from the store, in batches."""
     cursor = conn.execute("SELECT * FROM messages ORDER BY date_utc, source_rowid")
     columns = [d[0] for d in cursor.description]
@@ -479,8 +479,8 @@ def main(argv: list[str] | None = None) -> int:
                              "--since/--until override the matching end)")
     parser.add_argument("--now", help="Reference time for --days "
                                       "(default: now, UTC; mainly for tests)")
-    parser.add_argument("--batch-size", type=int, default=1000,
-                        help="Messages read/stored per batch loop (default: 1000)")
+    parser.add_argument("--batch-size", type=int, default=5000,
+                        help="Messages read/stored per batch loop (default: 5000)")
     parser.add_argument("--limit", type=int, help="Export at most N messages (testing)")
     parser.add_argument("--copy-attachments", action="store_true",
                         help="Also copy resolvable attachment files into the output")

@@ -18,10 +18,17 @@ python3 export_imessages.py --days 30 --output-dir ~/imessage-export
 
 Messages are read and stored **in batches** so a large history never has to
 fit in memory: the exporter loops with keyset pagination
-(`WHERE ROWID > ? … LIMIT ?`, `--batch-size`, default 1000), commits each
+(`WHERE ROWID > ? … LIMIT ?`, `--batch-size`, default 5000), commits each
 batch (it prints `batch N: … so far` as it goes), then streams the CSV/JSONL
 out of the store in batches too. Lower `--batch-size` (e.g. `200`) if the
 machine is memory-constrained; raise it for speed.
+
+**Good batch limit (benchmarked):** `benchmark_batch_size.py` sweeps batch
+sizes over a synthetic 50,000-message database and picks the smallest size
+reaching ≥95% of the best throughput. On the benchmark machine that was
+**5000** (~12.4k msg/s vs 12.7k at 10000, ~10 MB peak traced memory; 1000
+managed only ~10.1k msg/s), so 5000 is now the default. Re-run it on your
+own machine to re-check: `python benchmark_batch_size.py --messages 50000`.
 
 Pure Python 3 standard library — nothing to install, no network access.
 
@@ -62,7 +69,7 @@ Encrypted backups are not supported (the database inside is encrypted).
 --days N               Whole last N days, e.g. --days 30 (an explicit
                        --since/--until overrides the matching end of the range)
 --now ISO-TIMESTAMP    Reference time for --days (default: now, UTC)
---batch-size N         Messages per read/store batch loop (default: 1000)
+--batch-size N         Messages per read/store batch loop (default: 5000)
 --limit N              Export at most N messages (handy for a trial run)
 --copy-attachments     Also copy attachment files that can be resolved locally
                        into <output-dir>/attachments/ (metadata is always stored)
