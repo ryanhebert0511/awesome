@@ -216,6 +216,20 @@ class ExporterTests(unittest.TestCase):
         self.assertEqual(self.run_export("--contact", "+15550101010"), 0)
         self.assertEqual(len(self.stored_texts()), 3)
 
+    def test_exhaustive_scan_stats_when_nothing_matches(self):
+        conn = exporter._connect_ro(self.source)
+        chats = exporter._load_chats(conn)
+        attachments = exporter._load_attachments(conn, None)
+        stats = {}
+        found = [m for batch in exporter.iter_message_batches(
+            conn, chats, attachments, None, None, None, 2,
+            ["No Such Person"], stats) for m in batch]
+        conn.close()
+        self.assertEqual(found, [])
+        # All 3 fixture messages were examined, in 2 raw batches, even
+        # though none matched -- the search really is exhaustive.
+        self.assertEqual(stats, {"scanned": 3, "batches": 2})
+
     def test_missing_source_is_an_error_not_a_crash(self):
         self.assertEqual(exporter.main(
             ["--source", str(self.root / "nope.db"),

@@ -266,12 +266,17 @@ def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
                          attachments: dict[int, list[dict]],
                          since: datetime | None, until: datetime | None,
                          limit: int | None, batch_size: int = 5000,
-                         contacts: list[str] | None = None):
+                         contacts: list[str] | None = None,
+                         stats: dict | None = None):
     """Yield lists of messages, keyset-paginated by ROWID (loop per batch).
 
     Each batch is a separate ``WHERE m.ROWID > ? ... LIMIT ?`` query, so the
     whole history is walked without loading it -- or running one giant
     query -- at once. Date filtering happens per row inside the batch.
+    With no limit this loops until the source is exhausted; if `stats` is
+    given it is filled with {"scanned": rows examined, "batches": raw
+    batches walked} so a caller can prove the whole database was searched
+    even when few (or zero) rows matched the filters.
     """
     if batch_size < 1:
         raise ValueError("--batch-size must be at least 1")
@@ -292,11 +297,16 @@ def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
         "WHERE m.ROWID > ? ORDER BY m.ROWID LIMIT ?")
 
     last_rowid, yielded = 0, 0
+    if stats is not None:
+        stats.update({"scanned": 0, "batches": 0})
     while True:
         rows = conn.execute(query, (last_rowid, batch_size)).fetchall()
         if not rows:
             return
         last_rowid = rows[-1]["source_rowid"]
+        if stats is not None:
+            stats["scanned"] += len(rows)
+            stats["batches"] += 1
         batch: list[dict] = []
         for row in rows:
             item = dict(row)
@@ -560,9 +570,10 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir, sorted(chats.values(), key=lambda c: c["id"]),
                 source_path, source_kind)
             try:
+                stats: dict = {}
                 for batch_no, batch in enumerate(iter_message_batches(
                         source, chats, attachments, since, until, args.limit,
-                        args.batch_size, contacts), start=1):
+                        args.batch_size, contacts, stats), start=1):
                     store_batch(store_conn, batch, output_dir, args.copy_attachments)
                     total += len(batch)
                     print(f"  batch {batch_no}: {len(batch)} message(s), "
@@ -580,6 +591,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"Stored {total} message(s) from {source_path} ({source_kind})")
+    print(f"  Scanned {stats.get('scanned', total)} message(s) in "
+          f"{stats.get('batches', 0)} batch(es) -- whole database walked, "
+          f"no limit" if not args.limit else
+          f"  Scanned {stats.get('scanned', total)} message(s) "
+          f"(stopped at --limit {args.limit})")
     if contacts:
         print(f"  With:   {', '.join(contacts)} (sent and received)")
     if since or until:
