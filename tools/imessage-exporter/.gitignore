@@ -1,0 +1,8 @@
+# Private message exports must never be committed (see README.md)
+imessage-export/
+exports/
+*.sqlite3
+*.sqlite3-*
+messages.jsonl
+attachments/
+__pycache__/
