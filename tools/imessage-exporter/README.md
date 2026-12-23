@@ -46,6 +46,24 @@ python3 export_imessages.py --output-dir ~/imessage-export
 That defaults to `~/Library/Messages/chat.db`. Keep the output **outside any
 git repository** — it contains your private messages.
 
+## Get all messages with one person (sent and received)
+
+```bash
+python3 export_imessages.py --with Jess --with "Jessica Hebert" \
+    --output-dir ~/imessage-export-jess
+# -> ~/imessage-export-jess/messages.csv (+ .sqlite3 / .jsonl) with only that
+#    conversation, in both directions, all dates (add --days 30 to limit it)
+```
+
+`--with` (alias `--contact`) is repeatable/comma-separated and matches
+case-insensitively against the sender, the conversation's participants, its
+name, and its chat ID — matching the conversation is what includes messages
+you *sent* to them, not just ones you received. Use a **dedicated
+`--output-dir`** for a filtered export (the CSV is regenerated from that
+store). One caveat: Messages keys 1:1 chats by handle (phone/email), not by
+address-book name, so if a name search comes back empty on a real database,
+add their handle as a term too, e.g. `--with +15550101010`.
+
 ## Windows / iPhone backup
 
 There is no `chat.db` on Windows. Make an **unencrypted** Finder/iTunes backup
@@ -70,6 +88,8 @@ Encrypted backups are not supported (the database inside is encrypted).
                        --since/--until overrides the matching end of the range)
 --now ISO-TIMESTAMP    Reference time for --days (default: now, UTC)
 --batch-size N         Messages per read/store batch loop (default: 5000)
+--with NAME_OR_HANDLE  Only messages with this person, sent and received
+                       (repeatable/comma-separated; alias --contact)
 --limit N              Export at most N messages (handy for a trial run)
 --copy-attachments     Also copy attachment files that can be resolved locally
                        into <output-dir>/attachments/ (metadata is always stored)

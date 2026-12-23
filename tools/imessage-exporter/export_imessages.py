@@ -219,10 +219,39 @@ def _load_attachments(conn: sqlite3.Connection,
     return attachments
 
 
+def _matches_contact(item: dict, terms: list[str]) -> bool:
+    """True if any term matches who this message is with, in either direction.
+
+    Messages stores handles (phone/email), not address-book names, so this
+    matches case-insensitively against the sender, the conversation's
+    participants, its display name, and its chat identifier/GUID. Checking
+    the conversation as well as the sender is what catches *sent* messages
+    (is_from_me) to the person, not just ones received from them. On a Mac,
+    use the person's phone/email as a term too if their name alone finds
+    nothing -- 1:1 chats are usually keyed by handle, not by name.
+    """
+    if not terms:
+        return True
+    haystacks = [item.get("sender") or "", item.get("conversation_name") or "",
+                 item.get("conversation_guid") or "",
+                 *(item.get("participants") or [])]
+    lowered = [h.lower() for h in haystacks]
+    return any(term.lower() in hay for term in terms for hay in lowered)
+
+
+def parse_contact_terms(raw: list[str] | None) -> list[str]:
+    """Flatten repeatable/comma-separated --with values into clean terms."""
+    terms: list[str] = []
+    for value in raw or []:
+        terms.extend(t.strip() for t in value.split(",") if t.strip())
+    return terms
+
+
 def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
                          attachments: dict[int, list[dict]],
                          since: datetime | None, until: datetime | None,
-                         limit: int | None, batch_size: int = 5000):
+                         limit: int | None, batch_size: int = 5000,
+                         contacts: list[str] | None = None):
     """Yield lists of messages, keyset-paginated by ROWID (loop per batch).
 
     Each batch is a separate ``WHERE m.ROWID > ? ... LIMIT ?`` query, so the
@@ -272,6 +301,8 @@ def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
                 "participants": chat.get("participants", []),
                 "attachments": attachments.get(item["source_rowid"], []),
             })
+            if contacts and not _matches_contact(item, contacts):
+                continue
             batch.append(item)
             yielded += 1
             if limit and yielded >= limit:
@@ -284,14 +315,15 @@ def iter_message_batches(conn: sqlite3.Connection, chats: dict[int, dict],
 
 def read_messages(conn: sqlite3.Connection, backup_dir: Path | None,
                   since: datetime | None, until: datetime | None,
-                  limit: int | None, batch_size: int = 5000
+                  limit: int | None, batch_size: int = 5000,
+                  contacts: list[str] | None = None
                   ) -> tuple[list[dict], list[dict]]:
     """Collect all matching messages (in batches) -- see iter_message_batches."""
     chats = _load_chats(conn)
     attachments = _load_attachments(conn, backup_dir)
     messages: list[dict] = []
     for batch in iter_message_batches(conn, chats, attachments, since, until,
-                                      limit, batch_size):
+                                      limit, batch_size, contacts):
         messages.extend(batch)
     return messages, sorted(chats.values(), key=lambda c: c["id"])
 
@@ -481,6 +513,13 @@ def main(argv: list[str] | None = None) -> int:
                                       "(default: now, UTC; mainly for tests)")
     parser.add_argument("--batch-size", type=int, default=5000,
                         help="Messages read/stored per batch loop (default: 5000)")
+    parser.add_argument("--with", "--contact", dest="contacts", action="append",
+                        metavar="NAME_OR_HANDLE",
+                        help="Only messages with this person (sent and received): "
+                             "matches sender, participants, conversation name/id, "
+                             "case-insensitively. Repeatable and comma-separated, "
+                             "e.g. --with Jess --with \"Jessica Hebert\" or "
+                             "--with +15550101010 for a handle Messages knows")
     parser.add_argument("--limit", type=int, help="Export at most N messages (testing)")
     parser.add_argument("--copy-attachments", action="store_true",
                         help="Also copy resolvable attachment files into the output")
@@ -493,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
+    contacts = parse_contact_terms(args.contacts)
     output_dir = Path(args.output_dir).expanduser()
     total = 0
     try:
@@ -507,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 for batch_no, batch in enumerate(iter_message_batches(
                         source, chats, attachments, since, until, args.limit,
-                        args.batch_size), start=1):
+                        args.batch_size, contacts), start=1):
                     store_batch(store_conn, batch, output_dir, args.copy_attachments)
                     total += len(batch)
                     print(f"  batch {batch_no}: {len(batch)} message(s), "
@@ -525,6 +565,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"Stored {total} message(s) from {source_path} ({source_kind})")
+    if contacts:
+        print(f"  With:   {', '.join(contacts)} (sent and received)")
     if since or until:
         print(f"  Range:  {since.isoformat() if since else '...'} to "
               f"{until.isoformat() if until else '...'}")

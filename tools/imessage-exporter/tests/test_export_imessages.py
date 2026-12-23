@@ -177,6 +177,36 @@ class ExporterTests(unittest.TestCase):
         # 500 is the smallest size within 95% of the best (201 msg/s).
         self.assertEqual(benchmark.recommend(results)["batch_size"], 500)
 
+    def test_contact_filter_jess_and_jessica_both_directions(self):
+        conn = sqlite3.connect(self.source)
+        conn.execute("INSERT INTO handle VALUES (3, '+15550202020', 'iMessage')")
+        conn.execute("INSERT INTO chat VALUES (11, 'iMessage;-;+15550202020',"
+                     " 'Jessica Hebert', '+15550202020', 'iMessage')")
+        conn.execute("INSERT INTO chat_handle_join VALUES (11, 3)")
+        # Received from Jess, then sent to Jessica -- both must be kept.
+        conn.execute("INSERT INTO message VALUES (200, 'guid-j1', 'Hi, it is Jess',"
+                     " NULL, ?, 0, 'iMessage', 3, NULL, 0)", (apple_ns(2024, 2, 1, 9),))
+        conn.execute("INSERT INTO message VALUES (201, 'guid-j2', 'Hi Jessica!',"
+                     " NULL, ?, 1, 'iMessage', 2, NULL, 0)", (apple_ns(2024, 2, 1, 10),))
+        conn.execute("INSERT INTO chat_message_join VALUES (11, 200), (11, 201)")
+        conn.commit()
+        conn.close()
+
+        self.assertEqual(self.run_export("--with", "Jess", "--with", "Jessica Hebert"), 0)
+        texts = [t[0] for t in self.stored_texts()]
+        self.assertEqual(texts, ["Hi, it is Jess", "Hi Jessica!"])
+        with (self.out / "messages.csv").open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual([r["is_from_me"] for r in rows], ["false", "true"])
+        # The other conversation's messages are not in this export.
+        self.assertNotIn("Hello from the fixture", texts)
+
+    def test_contact_filter_by_handle_and_parse_terms(self):
+        self.assertEqual(exporter.parse_contact_terms(["Jess, Jessica Hebert", " x "]),
+                         ["Jess", "Jessica Hebert", "x"])
+        self.assertEqual(self.run_export("--contact", "+15550101010"), 0)
+        self.assertEqual(len(self.stored_texts()), 3)
+
     def test_missing_source_is_an_error_not_a_crash(self):
         self.assertEqual(exporter.main(
             ["--source", str(self.root / "nope.db"),
