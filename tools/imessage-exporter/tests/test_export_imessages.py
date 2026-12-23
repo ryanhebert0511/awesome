@@ -201,6 +201,15 @@ class ExporterTests(unittest.TestCase):
         # The other conversation's messages are not in this export.
         self.assertNotIn("Hello from the fixture", texts)
 
+    def test_contact_phone_format_insensitive(self):
+        item = {"sender": "+15550202020", "conversation_name": None,
+                "conversation_guid": "iMessage;-;+15550202020",
+                "participants": ["+15550202020"]}
+        self.assertTrue(exporter._matches_contact(item, ["+1 (555) 020-2020"]))
+        self.assertTrue(exporter._matches_contact(item, ["555-020-2020"]))
+        self.assertTrue(exporter._matches_contact(item, ["0202020"]))
+        self.assertFalse(exporter._matches_contact(item, ["+1 (555) 999-9999"]))
+
     def test_contact_filter_by_handle_and_parse_terms(self):
         self.assertEqual(exporter.parse_contact_terms(["Jess, Jessica Hebert", " x "]),
                          ["Jess", "Jessica Hebert", "x"])

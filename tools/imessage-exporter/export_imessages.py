@@ -236,7 +236,22 @@ def _matches_contact(item: dict, terms: list[str]) -> bool:
                  item.get("conversation_guid") or "",
                  *(item.get("participants") or [])]
     lowered = [h.lower() for h in haystacks]
-    return any(term.lower() in hay for term in terms for hay in lowered)
+    if any(term.lower() in hay for term in terms for hay in lowered):
+        return True
+    # Phone handles appear as +1…, bare national numbers, or formatted with
+    # spaces/dashes/parentheses depending on the source -- compare digits,
+    # keyed on the last 10 digits so the country code can't cause a miss.
+    def digits(value: str) -> str:
+        return "".join(ch for ch in value if ch.isdigit())
+
+    hay_digits = [digits(h) for h in haystacks]
+    for term in terms:
+        term_digits = digits(term)
+        if len(term_digits) >= 7:
+            needle = term_digits[-10:] if len(term_digits) > 10 else term_digits
+            if any(needle in hay for hay in hay_digits):
+                return True
+    return False
 
 
 def parse_contact_terms(raw: list[str] | None) -> list[str]:
