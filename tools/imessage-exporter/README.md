@@ -1,12 +1,27 @@
 # iMessage exporter — read iMessages and store them locally
 
-Reads messages from an Apple Messages database (read-only) and stores them in
-two local formats:
+Reads messages from an Apple Messages database (read-only) and stores them
+locally:
 
 | Output | Use |
 | --- | --- |
 | `imessages.sqlite3` | Searchable store. Tables: `messages`, `conversations`, `attachments`, `export_runs`. Re-running is idempotent — messages are upserted by source `ROWID`, so a re-run adds only what's new. |
 | `messages.jsonl` | One JSON object per message (text, UTC date, sender, `is_from_me`, conversation, participants, attachment metadata), regenerated from the store on every run. |
+| `messages.csv` | Same messages as a spreadsheet-friendly CSV (`date_utc, sender, is_from_me, service, conversation_name, participants, text, attachment_names, …`), regenerated from the store on every run. Open it in Excel/Numbers/Sheets. |
+
+## Get the whole last 30 days (CSV)
+
+```bash
+python3 export_imessages.py --days 30 --output-dir ~/imessage-export
+# -> ~/imessage-export/messages.csv (+ imessages.sqlite3 and messages.jsonl)
+```
+
+Messages are read and stored **in batches** so a large history never has to
+fit in memory: the exporter loops with keyset pagination
+(`WHERE ROWID > ? … LIMIT ?`, `--batch-size`, default 1000), commits each
+batch (it prints `batch N: … so far` as it goes), then streams the CSV/JSONL
+out of the store in batches too. Lower `--batch-size` (e.g. `200`) if the
+machine is memory-constrained; raise it for speed.
 
 Pure Python 3 standard library — nothing to install, no network access.
 
@@ -44,6 +59,10 @@ Encrypted backups are not supported (the database inside is encrypted).
 --output-dir PATH      Default: ./imessage-export
 --since YYYY-MM-DD     Only messages on/after this date (UTC)
 --until YYYY-MM-DD     Only messages before this date (UTC)
+--days N               Whole last N days, e.g. --days 30 (an explicit
+                       --since/--until overrides the matching end of the range)
+--now ISO-TIMESTAMP    Reference time for --days (default: now, UTC)
+--batch-size N         Messages per read/store batch loop (default: 1000)
 --limit N              Export at most N messages (handy for a trial run)
 --copy-attachments     Also copy attachment files that can be resolved locally
                        into <output-dir>/attachments/ (metadata is always stored)
@@ -69,7 +88,7 @@ sqlite3 ~/imessage-export/imessages.sqlite3 \
 - Attachment *files* are only copied with `--copy-attachments` and only when
   the referenced file still exists locally; otherwise the metadata (name,
   MIME type, size) is stored.
-- **Privacy:** never commit `imessages.sqlite3`, `messages.jsonl`, or copied
+- **Privacy:** never commit `imessages.sqlite3`, `messages.jsonl`, `messages.csv`, or copied
   attachments to git — especially not to a public repository. The included
   `.gitignore` guards this folder, but an output directory outside version
   control is safest.

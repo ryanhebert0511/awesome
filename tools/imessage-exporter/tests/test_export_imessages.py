@@ -3,6 +3,7 @@
 The fixture contains only invented messages -- never use a real chat.db here.
 Run: python -m unittest discover -s tools/imessage-exporter/tests -v
 """
+import csv
 import json
 import sqlite3
 import sys
@@ -129,6 +130,42 @@ class ExporterTests(unittest.TestCase):
         make_chat_db(sms)
         path, kind, root = exporter.resolve_source(str(backup))
         self.assertEqual((path, kind, root), (sms, "iphone-backup", backup))
+
+    def test_csv_last_30_days_in_batches(self):
+        conn = sqlite3.connect(self.source)
+        conn.execute("INSERT INTO message VALUES (99, 'guid-old', 'Too old', NULL, ?,"
+                     " 0, 'iMessage', 1, NULL, 0)", (apple_ns(2023, 12, 1),))
+        conn.execute("INSERT INTO message VALUES (103, 'guid-4', ?, NULL, ?,"
+                     " 0, 'iMessage', 1, NULL, 0)",
+                     ("Hello, world\nsecond line", apple_ns(2024, 1, 3)))
+        conn.execute("INSERT INTO chat_message_join VALUES (10, 99), (10, 103)")
+        conn.commit()
+        conn.close()
+
+        # --batch-size 2 forces the read loop over several batches; --now pins
+        # "last 30 days" to 2024-01-01..2024-01-31 so the Dec message drops out.
+        self.assertEqual(self.run_export("--days", "30", "--now", "2024-01-31",
+                                         "--batch-size", "2"), 0)
+        with (self.out / "messages.csv").open(encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual([r["text"] for r in rows[:3]],
+                         ["Hello from the fixture",
+                          "Reply stored only in attributedBody", "See attached"])
+        self.assertEqual(rows[3]["text"], "Hello, world\nsecond line")
+        self.assertEqual(rows[0]["date_utc"], "2024-01-02T03:00:00Z")
+        self.assertEqual(rows[0]["participants"], "+15550101010")
+        self.assertEqual(rows[2]["attachment_names"], "photo.jpg")
+        self.assertNotIn("Too old", [r["text"] for r in rows])
+        # CSV and JSONL/SQLite agree on the last-30-days set.
+        self.assertEqual(len((self.out / "messages.jsonl")
+                               .read_text(encoding="utf-8").splitlines()), 4)
+
+    def test_resolve_date_range_days(self):
+        since, until = exporter.resolve_date_range(None, None, 30, "2024-01-31T00:00:00Z")
+        self.assertEqual(since, datetime(2024, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(until, datetime(2024, 1, 31, tzinfo=timezone.utc))
+        since, _ = exporter.resolve_date_range("2024-01-15", None, 30, "2024-01-31")
+        self.assertEqual(since, datetime(2024, 1, 15, tzinfo=timezone.utc))
 
     def test_missing_source_is_an_error_not_a_crash(self):
         self.assertEqual(exporter.main(

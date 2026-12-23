@@ -4,5 +4,6 @@ exports/
 *.sqlite3
 *.sqlite3-*
 messages.jsonl
+messages.csv
 attachments/
 __pycache__/
