@@ -1,0 +1,140 @@
+"""Tests for export_imessages using a synthetic Messages database.
+
+The fixture contains only invented messages -- never use a real chat.db here.
+Run: python -m unittest discover -s tools/imessage-exporter/tests -v
+"""
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import export_imessages as exporter  # noqa: E402
+
+APPLE_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
+
+
+def apple_ns(year, month, day, hour=0):
+    dt = datetime(year, month, day, hour, tzinfo=timezone.utc)
+    return int((dt - APPLE_EPOCH).total_seconds()) * 1_000_000_000
+
+
+def attributed_body(text: str) -> bytes:
+    payload = text.encode("utf-8")
+    return (b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01\x84\x84\x08"
+            b"NSAttributedString\x00\x84\x84\x08NSObject\x00\x85\x92\x84\x84"
+            b"\x08NSString\x01\x84\x84\x08NSObject\x00\x85\x84\x01+"
+            + bytes([len(payload)]) + payload + b"\x86\x84\x02iI\x86")
+
+
+def make_chat_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT, service TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, display_name TEXT,
+                           chat_identifier TEXT, service_name TEXT);
+        CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT,
+                              attributedBody BLOB, date INTEGER, is_from_me INTEGER,
+                              service TEXT, handle_id INTEGER,
+                              associated_message_guid TEXT, associated_message_type INTEGER);
+        CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, guid TEXT, filename TEXT,
+                                 mime_type TEXT, transfer_name TEXT, total_bytes INTEGER);
+        CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+        INSERT INTO handle VALUES (1, '+15550101010', 'iMessage'), (2, 'me@icloud.com', 'iMessage');
+        INSERT INTO chat VALUES (10, 'iMessage;-;+15550101010', NULL, '+15550101010', 'iMessage');
+        INSERT INTO chat_handle_join VALUES (10, 1);
+        INSERT INTO message VALUES (100, 'guid-1', 'Hello from the fixture', NULL,
+                                    ?, 0, 'iMessage', 1, NULL, 0);
+        INSERT INTO message VALUES (101, 'guid-2', NULL, ?, ?, 1, 'iMessage', 2, NULL, 0);
+        INSERT INTO message VALUES (102, 'guid-3', 'See attached', NULL,
+                                    ?, 0, 'iMessage', 1, NULL, 0);
+        INSERT INTO chat_message_join VALUES (10, 100), (10, 101), (10, 102);
+        INSERT INTO attachment VALUES (7, 'att-1', '~/Library/Messages/Attachments/photo.jpg',
+                                       'image/jpeg', 'photo.jpg', 1234);
+        INSERT INTO message_attachment_join VALUES (102, 7);
+    """, )
+    conn.execute("UPDATE message SET date=? WHERE ROWID=100", (apple_ns(2024, 1, 2, 3),))
+    conn.execute("UPDATE message SET date=?, attributedBody=? WHERE ROWID=101",
+                 (apple_ns(2024, 1, 2, 4), attributed_body("Reply stored only in attributedBody")))
+    conn.execute("UPDATE message SET date=? WHERE ROWID=102", (apple_ns(2024, 1, 2, 5),))
+    conn.commit()
+    conn.close()
+
+
+class ExporterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "chat.db"
+        make_chat_db(self.source)
+        self.out = self.root / "export"
+
+    def run_export(self, *extra):
+        return exporter.main(["--source", str(self.source),
+                              "--output-dir", str(self.out), *extra])
+
+    def stored_texts(self):
+        conn = sqlite3.connect(self.out / "imessages.sqlite3")
+        try:
+            return conn.execute(
+                "SELECT text FROM messages ORDER BY source_rowid").fetchall()
+        finally:
+            conn.close()
+
+    def test_exports_to_sqlite_and_jsonl(self):
+        self.assertEqual(self.run_export(), 0)
+        self.assertEqual([t[0] for t in self.stored_texts()],
+                         ["Hello from the fixture",
+                          "Reply stored only in attributedBody",
+                          "See attached"])
+        lines = (self.out / "messages.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        first = json.loads(lines[0])
+        self.assertEqual(first["date_utc"], "2024-01-02T03:00:00Z")
+        self.assertEqual(first["sender"], "+15550101010")
+        self.assertEqual(first["participants"], ["+15550101010"])
+        self.assertEqual(first["conversation_id"], 10)
+        third = json.loads(lines[2])
+        self.assertEqual(third["attachments"][0]["transfer_name"], "photo.jpg")
+
+    def test_rerun_is_idempotent(self):
+        self.assertEqual(self.run_export(), 0)
+        self.assertEqual(self.run_export(), 0)
+        conn = sqlite3.connect(self.out / "imessages.sqlite3")
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 3)
+        finally:
+            conn.close()
+
+    def test_since_filter(self):
+        self.assertEqual(self.run_export("--since", "2024-01-02T04:30:00"), 0)
+        self.assertEqual([t[0] for t in self.stored_texts()], ["See attached"])
+
+    def test_attributed_body_and_timestamp_helpers(self):
+        self.assertEqual(exporter.decode_attributed_body(
+            attributed_body("plain payload")), "plain payload")
+        self.assertEqual(exporter.apple_date_to_datetime(apple_ns(2024, 1, 2)),
+                         datetime(2024, 1, 2, tzinfo=timezone.utc))
+
+    def test_resolves_iphone_backup_folder(self):
+        backup = self.root / "backup"
+        (backup / exporter.SMS_FILE_ID[:2]).mkdir(parents=True)
+        sms = backup / exporter.SMS_FILE_ID[:2] / exporter.SMS_FILE_ID
+        make_chat_db(sms)
+        path, kind, root = exporter.resolve_source(str(backup))
+        self.assertEqual((path, kind, root), (sms, "iphone-backup", backup))
+
+    def test_missing_source_is_an_error_not_a_crash(self):
+        self.assertEqual(exporter.main(
+            ["--source", str(self.root / "nope.db"),
+             "--output-dir", str(self.out)]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
