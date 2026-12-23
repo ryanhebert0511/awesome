@@ -230,6 +230,37 @@ class ExporterTests(unittest.TestCase):
         # though none matched -- the search really is exhaustive.
         self.assertEqual(stats, {"scanned": 3, "batches": 2})
 
+    def test_consolidate_csv_dedupes_sorts_and_labels_direction(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "consolidate_csv",
+            Path(__file__).resolve().parents[1] / "consolidate_csv.py")
+        consolidate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(consolidate)
+
+        # Export 1: all fixture messages. Export 2: the same source again
+        # (fully overlapping) -- consolidation must not double-count.
+        other_out = self.root / "export2"
+        exporter.main(["--source", str(self.source), "--output-dir", str(self.out)])
+        exporter.main(["--source", str(self.source), "--output-dir", str(other_out)])
+        rows, dropped = consolidate.consolidate([self.out, other_out])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(dropped, 3)
+        self.assertEqual([r["direction"] for r in rows],
+                         ["Received", "Sent", "Received"])
+        self.assertEqual([r["text"] for r in rows],
+                         ["Hello from the fixture",
+                          "Reply stored only in attributedBody", "See attached"])
+        self.assertEqual(rows[0]["counterpart"], "+15550101010")
+        output = self.root / "consolidated.csv"
+        self.assertEqual(consolidate.main(
+            ["--input", str(self.out), "--input", str(other_out),
+             "--output", str(output)]), 0)
+        with output.open(encoding="utf-8", newline="") as fh:
+            csv_rows = list(csv.DictReader(fh))
+        self.assertEqual(len(csv_rows), 3)
+        self.assertEqual(csv_rows[1]["direction"], "Sent")
+
     def test_missing_source_is_an_error_not_a_crash(self):
         self.assertEqual(exporter.main(
             ["--source", str(self.root / "nope.db"),

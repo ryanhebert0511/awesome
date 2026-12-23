@@ -64,6 +64,20 @@ store). One caveat: Messages keys 1:1 chats by handle (phone/email), not by
 address-book name, so if a name search comes back empty on a real database,
 add their handle as a term too, e.g. `--with +15550101010`.
 
+## Make one consolidated CSV from all exports
+
+```bash
+python3 consolidate_csv.py --input ~/imessage-export \
+    --input ~/imessage-export-jess --output ~/consolidated-messages.csv
+```
+
+Merges any number of exporter output directories (or `imessages.sqlite3` /
+`messages.csv` files) into a **single CSV**: deduplicated by message GUID
+(so overlapping exports — say an all-messages run plus a one-person run —
+never double-count), sorted chronologically, and annotated with
+`direction` (Sent/Received) and `counterpart`. It prints the consolidated
+sent/received totals and how many duplicates were dropped.
+
 ## Windows / iPhone backup
 
 There is no `chat.db` on Windows. Make an **unencrypted** Finder/iTunes backup
